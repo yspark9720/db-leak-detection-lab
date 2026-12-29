@@ -1,0 +1,14 @@
+apiVersion: 1
+datasources:
+  - name: nad-store
+    uid: nad-store
+    type: grafana-postgresql-datasource
+    url: store:5432
+    user: grafana
+    isDefault: true
+    jsonData:
+      database: nad
+      sslmode: disable
+      maxOpenConns: 5
+    secureJsonData:
+      password: $STORE_READER_PASSWORD

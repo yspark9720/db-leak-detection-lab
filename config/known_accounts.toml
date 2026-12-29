@@ -1,0 +1,41 @@
+# DB 계정 목록. 누가(계정), 어디서(주소), 무엇으로(프로그램) 접속해도 되는지 적습니다.
+# 여기 적힌 것과 다르면 "계정 오용" 경보가 뜹니다. 저장하면 몇 초 안에 반영됩니다.
+#
+# addresses, programs, hours를 쓰지 않으면 그 항목은 제한하지 않습니다.
+# hours는 한국 시간입니다. [9, 19]는 9시부터 19시 전까지입니다.
+# 프로그램 이름은 접속하는 쪽이 스스로 적는 값이라 속일 수 있습니다. 보조 단서로만 봅니다.
+
+# 개인정보가 든 테이블. 이 테이블을 조회한 건수를 계정별로 셉니다.
+personal_tables = ["public.customers"]
+
+[[account]]
+name = "app"
+note = "쇼핑몰 앱"
+addresses = ["172.31.250.20"]
+programs = ["shop-web"]
+
+[[account]]
+name = "batch"
+note = "야간 백업"
+addresses = ["172.31.250.21"]
+programs = ["nightly-backup"]
+
+[[account]]
+name = "report"
+note = "보고서와 월말 정산"
+addresses = ["172.31.250.21"]
+programs = ["daily-report", "weekly-report", "month-closing"]
+
+[[account]]
+name = "cs01"
+note = "상담원 1"
+addresses = ["172.31.250.22"]
+programs = ["cs-desk"]
+hours = [9, 19]
+
+[[account]]
+name = "cs02"
+note = "상담원 2"
+addresses = ["172.31.250.22"]
+programs = ["cs-desk"]
+hours = [9, 19]

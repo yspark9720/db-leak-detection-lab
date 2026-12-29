@@ -1,0 +1,76 @@
+data_dir: /var/lib/vector
+
+sources:
+  zeek_conn:
+    type: file
+    include: [/logs/conn.log]
+    read_from: beginning
+  zeek_conn_delta:
+    type: file
+    include: [/logs/conn_delta.log]
+    read_from: beginning
+  db_audit:
+    type: file
+    include: [/audit/*.json]
+    read_from: beginning
+
+transforms:
+  # drop_on_error: a damaged line is skipped, not passed on as it is
+  conn:
+    type: remap
+    inputs: [zeek_conn]
+    drop_on_error: true
+    source: |
+      . = parse_json!(.message)
+  conn_delta:
+    type: remap
+    inputs: [zeek_conn_delta]
+    drop_on_error: true
+    source: |
+      . = parse_json!(.message)
+  # Keeps who, where, which table and how many rows. The log line itself is not passed on.
+  audit:
+    type: remap
+    inputs: [db_audit]
+    drop_on_abort: true
+    drop_on_error: true
+    source: |
+      r = object!(parse_json!(.message))
+      text = string!(r.message)
+      f = []
+      program = to_string(r.application_name) ?? ""
+      if starts_with(text, "connection authorized: ") && r.remote_host != "127.0.0.1" {  # not the health check
+        program = to_string(split(text, "application_name=", limit: 2)[1])  # the field itself is still empty here
+        f = ["", "", "", "LOGIN", "CONNECT", "", "", "", "", "0"]
+      } else if starts_with(text, "AUDIT: SESSION,") {
+        f = parse_csv!(slice!(text, 7))
+      }
+      if length(f) < 10 || (f[6] == "" && f[3] == "READ" && f[4] != "DECLARE CURSOR") { abort }
+      . = {
+        "session": r.session_id, "line": r.line_num, "ts": r.timestamp,
+        "account": r.user, "peer": r.remote_host, "port": r.remote_port, "program": truncate(program, 60),
+        "class": f[3], "command": f[4], "object": f[6], "rows": to_int(f[9]) ?? 0
+      }
+
+sinks:
+  kafka:
+    type: kafka
+    inputs: [conn]
+    bootstrap_servers: kafka:9092
+    topic: zeek.conn
+    encoding:
+      codec: json
+  kafka_delta:
+    type: kafka
+    inputs: [conn_delta]
+    bootstrap_servers: kafka:9092
+    topic: zeek.conn_delta
+    encoding:
+      codec: json
+  kafka_audit:
+    type: kafka
+    inputs: [audit]
+    bootstrap_servers: kafka:9092
+    topic: db.audit
+    encoding:
+      codec: json

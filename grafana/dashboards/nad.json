@@ -1,0 +1,438 @@
+{
+  "uid": "nad-main",
+  "title": "DB 유출 탐지",
+  "schemaVersion": 41,
+  "refresh": "5s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "DB가 보낸 양 (10초마다)",
+      "description": "점선은 경보 기준입니다. 평소 트래픽에서 자동으로 계산됩니다. 세로축은 로그 눈금입니다.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "nad-store"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "nad-store"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT window_start AS time, peer AS metric, db_sent AS value FROM window_stat WHERE $__timeFilter(window_start) ORDER BY 1"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "nad-store"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT window_start AS time, max(limit_bytes) AS \"경보 기준\" FROM window_stat WHERE $__timeFilter(window_start) GROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "spanNulls": 60000,
+            "scaleDistribution": {
+              "type": "log",
+              "log": 10
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*경보 기준.*"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    8,
+                    6
+                  ]
+                }
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "never"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "이상 점수",
+      "description": "평소 중앙값에서 얼마나 벗어났는지입니다. 6을 넘으면 이상으로 봅니다.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "nad-store"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "nad-store"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT window_start AS time, peer AS metric, score AS value FROM window_stat WHERE $__timeFilter(window_start) ORDER BY 1"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "nad-store"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT window_start AS time, 6.0::float8 AS \"기준 6\" FROM window_stat WHERE $__timeFilter(window_start) GROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "spanNulls": 60000
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*기준 6.*"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    8,
+                    6
+                  ]
+                }
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "never"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "누적 점수 (느린 유출)",
+      "description": "평소보다 조금씩 많은 상태가 이어지면 쌓입니다. 20을 넘으면 느린 유출로 봅니다.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "nad-store"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "nad-store"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT window_start AS time, peer AS metric, buildup AS value FROM window_stat WHERE $__timeFilter(window_start) ORDER BY 1"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "nad-store"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT window_start AS time, 20.0::float8 AS \"기준 20\" FROM window_stat WHERE $__timeFilter(window_start) GROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "spanNulls": 60000
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*기준 20.*"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    8,
+                    6
+                  ]
+                }
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "never"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "alertlist",
+      "title": "경보 상태",
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 8,
+        "h": 8
+      },
+      "options": {
+        "viewMode": "list",
+        "groupMode": "default",
+        "maxItems": 20,
+        "sortOrder": 1,
+        "alertName": "",
+        "stateFilter": {
+          "firing": true,
+          "pending": true,
+          "noData": true,
+          "normal": true,
+          "error": true
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "탐지 기록",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "nad-store"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 24,
+        "w": 16,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "nad-store"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT window_start AS \"시각\", rule AS \"종류\", peer AS \"상대 주소\", account AS \"계정\", detail AS \"이유\" FROM finding WHERE $__timeFilter(window_start) ORDER BY 1 DESC LIMIT 200"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "개인정보 조회 기록 (누가, 어디서, 몇 건)",
+      "description": "DB 감사 로그를 10분씩 묶은 것입니다. 쿼리 내용과 조회한 값은 저장하지 않습니다. \"건수 모름\"은 DB가 건수를 남기지 못한 조회이고, 이때는 전송량으로 봅니다.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "nad-store"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "nad-store"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT date_bin('10 minutes', ts, 'epoch') AS \"시각\", account AS \"계정\", peer AS \"주소\", program AS \"프로그램\", object AS \"테이블\", count(*) AS \"조회 횟수\", sum(rows)::bigint AS \"건수\", max(rows) AS \"한 번에 최대\", nullif(count(*) FILTER (WHERE rows IS NULL), 0) AS \"건수 모름\", sum(bytes)::bigint AS \"모르는 조회의 전송량\" FROM audit_event WHERE $__timeFilter(ts) AND class = 'READ' AND object <> '' GROUP BY 1, 2, 3, 4, 5 ORDER BY 1 DESC, 7 DESC NULLS FIRST LIMIT 500"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "모르는 조회의 전송량"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "decbytes"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "계정별 개인정보 조회 건수 (10분마다)",
+      "description": "세로축은 로그 눈금입니다.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "nad-store"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 42,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "nad-store"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT slot AS time, name AS metric, total AS value FROM slot_stat WHERE kind = 'rows' AND $__timeFilter(slot) ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "always",
+            "spanNulls": false,
+            "scaleDistribution": {
+              "type": "log",
+              "log": 10
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    }
+  ]
+}

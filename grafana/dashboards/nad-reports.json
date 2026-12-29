@@ -1,0 +1,214 @@
+{
+  "uid": "nad-reports",
+  "title": "조사 보고서",
+  "schemaVersion": 41,
+  "refresh": "10s",
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "links": [
+    {
+      "title": "DB 유출 탐지",
+      "type": "link",
+      "url": "/d/nad-main",
+      "icon": "dashboard"
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "incident",
+        "type": "textbox",
+        "hide": 2,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "사건 목록 (제목을 누르면 아래에 보고서가 나옵니다)",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "nad-store"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "nad-store"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT started_at AS \"시작\", risk AS \"위험도\", title AS \"제목\", CASE WHEN closed THEN '종료' ELSE '진행 중' END AS \"상태\", CASE written_by WHEN 'claude' THEN 'Claude' ELSE '내장 규칙' END AS \"작성\", extract(epoch FROM started_at)::bigint::text AS id FROM report WHERE $__timeFilter(started_at) ORDER BY 1 DESC LIMIT 200"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "시작"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 180
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "상태"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "작성"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 100
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "위험도"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "심각": {
+                        "color": "red",
+                        "index": 0
+                      },
+                      "높음": {
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "보통": {
+                        "color": "yellow",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "제목"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "보고서 보기",
+                    "url": "/d/nad-reports?var-incident=${__data.fields.id}&${__url_time_range}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "id"
+            },
+            "properties": [
+              {
+                "id": "custom.hideFrom.viz",
+                "value": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "보고서",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "nad-store"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 26
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "nad-store"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT body FROM report WHERE (${incident:sqlstring} = '' AND started_at = (SELECT max(started_at) FROM report)) OR extract(epoch FROM started_at)::bigint::text = ${incident:sqlstring}"
+        }
+      ],
+      "options": {
+        "showHeader": false
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "cellOptions": {
+              "type": "markdown",
+              "dynamicHeight": true
+            },
+            "wrapText": true
+          }
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

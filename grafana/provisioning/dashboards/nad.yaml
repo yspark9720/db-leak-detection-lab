@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: nad
+    folder: NAD
+    type: file
+    options:
+      path: /etc/nad-dashboards

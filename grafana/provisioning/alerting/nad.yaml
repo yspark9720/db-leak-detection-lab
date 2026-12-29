@@ -1,0 +1,95 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: nad
+    folder: NAD
+    interval: 10s
+    rules:
+      - uid: nad-exfil
+        title: DB 이상 행동 의심
+        condition: B
+        for: 0s
+        noDataState: OK        # nothing found = no rows
+        execErrState: Error
+        dashboardUid: nad-main
+        panelId: 1
+        labels: {severity: critical}
+        annotations:
+          summary: '{{ $labels.rule }}: {{ $labels.peer }}{{ if $labels.account }} (계정 {{ $labels.account }}){{ end }}. 조사 보고서는 약 40초 뒤 http://127.0.0.1:3000/d/nad-reports 에 나옵니다.'
+        data:
+          - refId: A
+            datasourceUid: nad-store
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              format: table
+              rawQuery: true
+              rawSql: >-
+                SELECT rule, peer, account, count(*)::float8 AS hits FROM finding
+                WHERE window_start > now() - CASE rule WHEN '하루 합계 초과' THEN interval '1 hour' ELSE interval '2 minutes' END
+                GROUP BY rule, peer, account
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+      # The leak alert is also silent when nothing is being measured, so watch that too.
+      - uid: nad-stalled
+        title: 탐지 파이프라인 멈춤
+        condition: B
+        for: 0s
+        noDataState: Alerting
+        execErrState: Alerting
+        labels: {severity: warning}
+        annotations:
+          summary: '2분 넘게 새 트래픽 기록이 들어오지 않았습니다. 이 동안은 유출이 있어도 경보가 뜨지 않습니다.'
+        data:
+          - refId: A
+            datasourceUid: nad-store
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              format: table
+              rawQuery: true
+              rawSql: SELECT coalesce(extract(epoch FROM now() - max(ts)), 999999)::float8 AS lag FROM flow_delta
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [120]}
+      # The app server queries the DB every few seconds, so silence here means the audit log stopped.
+      # Logins and the detector's own notes do not count: they keep coming when pgaudit is switched off.
+      - uid: nad-audit-stalled
+        title: 조회 기록 멈춤
+        condition: B
+        for: 0s
+        noDataState: Alerting
+        execErrState: Alerting
+        labels: {severity: warning}
+        annotations:
+          summary: '5분 넘게 DB 조회 기록이 들어오지 않았습니다. 이 동안은 계정 오용이나 낯선 조회를 알 수 없습니다.'
+        data:
+          - refId: A
+            datasourceUid: nad-store
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              format: table
+              rawQuery: true
+              rawSql: >-
+                SELECT coalesce(extract(epoch FROM now() - max(ts)), 999999)::float8 AS lag FROM audit_event
+                WHERE class <> 'LOGIN' AND command <> 'UNLOGGED'
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [300]}

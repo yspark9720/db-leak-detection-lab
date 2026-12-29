@@ -1,0 +1,428 @@
+name: nad-lab
+
+# lab  : the fake DB, its clients and the attack scenarios. No route to the host, LAN or internet.
+# pipe : metadata pipeline. Also internal.
+# ui   : exists only so Grafana can be published on 127.0.0.1. grafana-guard removes
+#        its default route, because Docker Desktop ignores enable_ip_masquerade=false.
+networks:
+  lab:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+  pipe:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  ui: {}
+  # agent <-> claude-door only, so nothing else can reach the door
+  model:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  out: {}
+  # exists only while db-door runs, so its port can be published on 127.0.0.1
+  door:
+    ipam:
+      config:
+        - subnet: 172.31.251.0/24
+  # the same for store-door; separate, so the two doors cannot reach each other
+  store-door:
+    ipam:
+      config:
+        - subnet: 172.31.252.0/24
+
+volumes:
+  db-data:
+  audit-logs:
+  zeek-logs:
+  vector-data:
+  kafka-data:
+  grafana-data:
+  store-data:
+
+x-attack: &attack
+  image: postgres:17.12
+  profiles: [attack]
+  init: true
+  entrypoint: ["bash", "/scenarios/run.sh"]
+  environment:
+    PGHOST: 172.31.250.10
+    PGUSER: app
+    PGDATABASE: shop
+    PGPASSWORD: ${DB_APP_PASSWORD}
+    PGCONNECT_TIMEOUT: "5"
+  volumes:
+    - ./scenarios:/scenarios:ro
+  mem_limit: 64m
+
+x-work: &work
+  image: postgres:17.12
+  init: true
+  entrypoint: ["bash", "/work.sh"]
+  environment:
+    PGHOST: 172.31.250.10
+    PGDATABASE: shop
+    PGPASSWORD: ${DB_WORK_PASSWORD}
+    PGCONNECT_TIMEOUT: "5"
+  volumes:
+    - ./client/work.sh:/work.sh:ro
+  depends_on:
+    db:
+      condition: service_healthy
+  mem_limit: 64m
+
+services:
+  db:
+    build: ./db
+    # pgaudit writes one line per table read or changed: account, address, table, row count.
+    # Query text and values are never written: log_statement and log_parameter are off, and
+    # log_min_messages=log keeps out error messages, which can quote values.
+    command:
+      - -cshared_preload_libraries=pgaudit
+      - -cpgaudit.log=read,write,ddl,role
+      - -cpgaudit.log_catalog=off
+      - -cpgaudit.log_relation=on
+      - -cpgaudit.log_rows=on
+      - -cpgaudit.log_statement=off
+      - -cpgaudit.log_parameter=off
+      - -clog_min_messages=log
+      - -clog_min_error_statement=panic
+      - -clog_error_verbosity=terse
+      - -clog_checkpoints=off
+      - -clogging_collector=on
+      - -clog_destination=jsonlog
+      - -clog_directory=/audit
+      - -clog_filename=audit-%u.log
+      - -clog_rotation_age=1d
+      - -clog_rotation_size=0
+      - -clog_truncate_on_rotation=on
+    environment:
+      POSTGRES_PASSWORD: ${DB_ADMIN_PASSWORD:?copy .env.example to .env}
+      POSTGRES_DB: shop
+      APP_PASSWORD: ${DB_APP_PASSWORD:?copy .env.example to .env}
+      WORK_PASSWORD: ${DB_WORK_PASSWORD:?add it to .env, see .env.example}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - audit-logs:/audit
+      - ./db/init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+      - ./db/accounts.sh:/docker-entrypoint-initdb.d/20-accounts.sh:ro
+    networks:
+      lab:
+        ipv4_address: 172.31.250.10
+    healthcheck:
+      # TCP, not the socket: the temporary server used during init listens on the socket only
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "shop"]
+      interval: 5s
+      retries: 30
+    mem_limit: 256m
+
+  client:
+    image: postgres:17.12
+    entrypoint: ["bash", "/client.sh"]
+    init: true
+    environment:
+      PGHOST: 172.31.250.10
+      PGUSER: app
+      PGDATABASE: shop
+      PGPASSWORD: ${DB_APP_PASSWORD}
+      PGAPPNAME: shop-web
+      PGCONNECT_TIMEOUT: "5"
+    volumes:
+      - ./client/client.sh:/client.sh:ro
+    networks:
+      lab:
+        ipv4_address: 172.31.250.20
+    depends_on:
+      db:
+        condition: service_healthy
+    mem_limit: 64m
+
+  # Everyday work that looks like trouble but is not: nightly backup, reports, month-end closing.
+  batch:
+    <<: *work
+    command: ["batch"]
+    networks:
+      lab:
+        ipv4_address: 172.31.250.21
+
+  # Two people looking up customers one at a time during office hours.
+  staff:
+    <<: *work
+    command: ["staff"]
+    networks:
+      lab:
+        ipv4_address: 172.31.250.22
+
+  # Lets a DB tool on this PC (DBeaver) reach the fake DB through 127.0.0.1:15432. Off unless
+  # started by name. The DB stays on the lab network only. The relay drops its own default
+  # route before it listens, and listens on the PC side only, so nothing in the lab can use it.
+  db-door:
+    image: timberio/vector:0.64.0-alpine
+    profiles: [door]
+    init: true
+    entrypoint:
+      - sh
+      - -c
+      - |
+        ip route del default 2>/dev/null
+        if ip route | grep -q ^default; then echo "default route still there, not opening"; exit 1; fi
+        exec nc -lk -s 172.31.251.30 -p 5432 -e nc 172.31.250.10 5432
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv4.ip_forward: 0
+    networks:
+      lab:
+        ipv4_address: 172.31.250.30
+      door:
+        ipv4_address: 172.31.251.30
+    ports:
+      - "127.0.0.1:15432:5432"
+    mem_limit: 32m
+
+  # Attack scenarios (scenarios/run.sh). They start only when named explicitly; see README.
+  attacker:                  # a machine nobody has seen before
+    <<: *attack
+    networks:
+      lab:
+        ipv4_address: 172.31.250.66
+
+  swarm:                     # several machines sharing one leak: --scale swarm=6
+    <<: *attack
+    command: ["swarm"]
+    networks: [lab]
+
+  insider:                   # the app server itself, taken over: same address as client
+    <<: *attack
+    network_mode: "service:client"
+
+  # Shares the DB's network namespace, so it sees every packet to and from the DB.
+  # Its only output is the log volume.
+  zeek:
+    image: zeek/zeek:9.0.2
+    network_mode: "service:db"
+    working_dir: /logs
+    command: ["zeek", "-b", "-C", "-i", "eth0", "/lab.zeek"]
+    cap_add: [NET_RAW, NET_ADMIN]
+    volumes:
+      - zeek-logs:/logs
+      - ./zeek/lab.zeek:/lab.zeek:ro
+    depends_on:
+      db:
+        condition: service_healthy
+        restart: true
+    mem_limit: 512m
+
+  vector:
+    image: timberio/vector:0.64.0-alpine
+    command: ["--config", "/etc/vector/lab.yaml"]
+    volumes:
+      - zeek-logs:/logs:ro
+      - audit-logs:/audit:ro
+      - vector-data:/var/lib/vector
+      - ./vector/lab.yaml:/etc/vector/lab.yaml:ro
+    networks: [pipe]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    mem_limit: 128m
+
+  kafka:
+    image: apache/kafka:4.4.0
+    hostname: kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LOG_RETENTION_HOURS: 72
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx384m
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks: [pipe]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 9092 || exit 1"]
+      interval: 5s
+      retries: 30
+      start_period: 15s
+    mem_limit: 768m
+
+  # Results: traffic volumes and scores. Not the fake DB, and not reachable from lab.
+  store:
+    image: postgres:17.12
+    command: ["-c", "shared_buffers=16MB", "-c", "max_connections=20"]
+    environment:
+      POSTGRES_USER: nad
+      POSTGRES_DB: nad
+      POSTGRES_PASSWORD: ${STORE_PASSWORD:?add it to .env, see .env.example}
+      READER_PASSWORD: ${STORE_READER_PASSWORD:?add it to .env, see .env.example}
+    volumes:
+      - store-data:/var/lib/postgresql/data
+      - ./store/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    networks: [pipe]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "nad", "-d", "nad"]
+      interval: 5s
+      retries: 30
+    mem_limit: 128m
+
+  # Lets DBeaver on this PC read the results through 127.0.0.1:15433. Works like db-door: off
+  # unless started by name, no default route, listens on the PC side only. Log in as grafana,
+  # which can only read.
+  store-door:
+    image: timberio/vector:0.64.0-alpine
+    profiles: [door]
+    init: true
+    entrypoint:
+      - sh
+      - -c
+      - |
+        ip route del default 2>/dev/null
+        if ip route | grep -q ^default; then echo "default route still there, not opening"; exit 1; fi
+        exec nc -lk -s 172.31.252.30 -p 5432 -e nc store 5432
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv4.ip_forward: 0
+    networks:
+      pipe:
+      store-door:
+        ipv4_address: 172.31.252.30
+    ports:
+      - "127.0.0.1:15433:5432"
+    mem_limit: 32m
+
+  detector:
+    build: ./detector
+    init: true
+    environment:
+      DB_IP: 172.31.250.10
+      PGHOST: store
+      PGUSER: nad
+      PGDATABASE: nad
+      PGPASSWORD: ${STORE_PASSWORD}
+      AGENT_PASSWORD: ${STORE_AGENT_PASSWORD:?add it to .env, see .env.example}
+    volumes:
+      - ./config:/config:ro
+    networks: [pipe]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      store:
+        condition: service_healthy
+    restart: on-failure
+    mem_limit: 128m
+
+  # Runs the detector's own code on weeks of made-up office traffic: docker compose run --rm simulate
+  # It works in sim-db, which lives in memory only, so the real results are never touched.
+  sim-db:
+    image: postgres:17.12
+    profiles: [test]
+    command: ["-cfsync=off", "-csynchronous_commit=off", "-cfull_page_writes=off", "-cshared_buffers=96MB"]
+    environment:
+      POSTGRES_USER: nad
+      POSTGRES_PASSWORD: ${STORE_PASSWORD}
+    tmpfs: [/var/lib/postgresql/data]
+    networks: [pipe]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "nad"]
+      interval: 2s
+      retries: 30
+    mem_limit: 768m
+
+  simulate:
+    build: ./detector
+    profiles: [test]
+    entrypoint: ["python", "-u", "/tests/simulate.py"]
+    depends_on:
+      sim-db:
+        condition: service_healthy
+    environment:
+      DB_IP: 172.31.250.10
+      PGHOST: sim-db
+      PGUSER: nad
+      PGDATABASE: nad
+      PGPASSWORD: ${STORE_PASSWORD}
+    volumes:
+      - ./config:/config:ro
+      - ./tests:/tests:ro
+    networks: [pipe]
+    mem_limit: 384m
+
+  # Reads findings and writes one report per incident. Its database account can only read the
+  # evidence and write reports. With ANTHROPIC_API_KEY set, Claude writes the text; its only way
+  # out is claude-door.
+  agent:
+    build: ./agent
+    init: true
+    environment:
+      PGHOST: store
+      PGUSER: agent
+      PGDATABASE: nad
+      PGPASSWORD: ${STORE_AGENT_PASSWORD}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_DOOR: http://claude-door:8443
+    volumes:
+      - ./config:/config:ro
+    networks: [pipe, model]
+    depends_on:
+      store:
+        condition: service_healthy
+      detector:
+        condition: service_started
+    restart: on-failure
+    read_only: true
+    cap_drop: [ALL]
+    mem_limit: 128m
+
+  # Off unless COMPOSE_PROFILES=claude is in .env. Relays the agent's encrypted connections to
+  # api.anthropic.com and refuses every other destination. It never sees the key or the reports.
+  claude-door:
+    build: ./agent
+    profiles: [claude]
+    init: true
+    command: ["python", "-u", "/door.py"]
+    networks: [model, out]
+    restart: on-failure
+    read_only: true
+    cap_drop: [ALL]
+    mem_limit: 48m
+
+  grafana:
+    build: ./grafana
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?copy .env.example to .env}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      STORE_READER_PASSWORD: ${STORE_READER_PASSWORD}
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/nad-dashboards:ro
+    networks: [pipe, ui]
+    ports:
+      - "127.0.0.1:3000:3000"
+    mem_limit: 512m
+
+  # One-shot: drops Grafana's default route so it cannot reach the internet, LAN or this PC.
+  grafana-guard:
+    image: timberio/vector:0.64.0-alpine
+    network_mode: "service:grafana"
+    entrypoint: ["sh", "-c", "ip route del default 2>/dev/null; ! ip route | grep -q ^default"]
+    cap_add: [NET_ADMIN]
+    depends_on:
+      grafana:
+        condition: service_started
+        restart: true
+    mem_limit: 32m
